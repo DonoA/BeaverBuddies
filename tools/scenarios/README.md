@@ -21,6 +21,8 @@ expects a checkout of TimberbornAutomation next to this repo; use
 | `basic.json` | 300 ticks with host and client hashes matching on every tick |
 | `desync-detected.json` | A desync forced on the client is detected on both sides |
 | `resync.json` | After a desync, "Resync All Clients" brings the client back, and the next 300 ticks match |
+| `long.json` | Soak: 3000 ticks with desync tracing on |
+| `framerate.json` | Host at 10 fps, client uncapped, 1500 ticks: catches code that depends on frame timing |
 
 ## What BeaverBuddies adds
 

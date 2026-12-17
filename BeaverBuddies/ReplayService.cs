@@ -316,6 +316,7 @@ namespace BeaverBuddies
             }
 
             int currentTick = ticksSinceLoad;
+            int worldEventsReplayed = 0;
             IsReplayingEvents = true;
             for (int i = 0; i < eventsToReplay.Count; i++)
             {
@@ -359,6 +360,7 @@ namespace BeaverBuddies
                     // For these events, make sure to record s0 beforehand
                     replayEvent.randomS0Before = UnityEngine.Random.state.s0;
                     replayEvent.Replay(this);
+                    if (!replayEvent.IsControlEvent) worldEventsReplayed++;
                     // Only send the event if it played successfully and
                     // the IO says we shouldn't skip recording
                     if (!EventIO.SkipRecording)
@@ -371,6 +373,14 @@ namespace BeaverBuddies
                 }
             }
             IsReplayingEvents = false;
+
+            // Apply the effects the game would otherwise apply on the next
+            // frame (automation, gates, instant navmesh), at this same
+            // tick boundary on every machine.
+            if (worldEventsReplayed > 0)
+            {
+                Fixes.FrameTimingFixes.AfterEventsReplayed();
+            }
         }
 
         /**
