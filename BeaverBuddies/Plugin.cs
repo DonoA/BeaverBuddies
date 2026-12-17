@@ -59,6 +59,11 @@ namespace BeaverBuddies
             // because it will only trace if the config is set to do so.
             containerDefinition.Bind<DesyncDetecterService>().AsSingleton();
 
+            if (Autotest.AutotestArgs.Enabled)
+            {
+                containerDefinition.Bind<Autotest.AutotestGameService>().AsSingleton();
+            }
+
         }
     }
 
@@ -83,6 +88,11 @@ namespace BeaverBuddies
 
             //new ReportingService().PostDesync("test").ContinueWith(result => Plugin.Log($"Posted: {result.Result}"));
             containerDefinition.Bind<SteamOverlayConnectionService>().AsSingleton();
+
+            if (Autotest.AutotestArgs.Enabled)
+            {
+                containerDefinition.Bind<Autotest.AutotestMainMenuService>().AsSingleton();
+            }
 
             //ReflectionUtils.PrintChildClasses(typeof(MonoBehaviour),
             //    "Start", "Awake", "Update", "FixedUpdate", "LateUpdate", "OnEnable", "OnDisable", "OnDestroy");
@@ -111,6 +121,7 @@ namespace BeaverBuddies
             logger = new UnityLogger();
 
             Log($"{Name} v{Version} is loaded!");
+            Autotest.AutotestResults.Install();
 
             // apply all harmony patches automatically.
             Harmony harmony = new Harmony(ID);

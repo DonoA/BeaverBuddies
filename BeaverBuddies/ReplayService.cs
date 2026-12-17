@@ -546,6 +546,9 @@ namespace BeaverBuddies
                 $"Order hash: {TEBPatcher.EntityUpdateHash:X8}; " +
                 $"Move hash: {TEBPatcher.PositionHash:X8}; " +
                 $"Random s0: {UnityEngine.Random.state.s0:X8}");
+            Autotest.AutotestGameService.OnTick(ticksSinceLoad,
+                TEBPatcher.EntityUpdateHash, TEBPatcher.PositionHash,
+                UnityEngine.Random.state.s0);
 
             if (ticksSinceLoad % 20 == 0)
             {

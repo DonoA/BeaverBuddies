@@ -119,8 +119,9 @@ namespace BeaverBuddies
         public static bool Debug => TemporarilyDebug || (instance?.AlwaysTrace.Value ?? false);
 
         public static bool VerboseLogging => !(instance?.SilenceLogging.Value == true);
-        public static int Port => instance?.DefaultPort.Value ?? 25565;
-        public static bool EnableSteam => instance?.EnableSteamConnection.Value ?? true;
+        public static int Port => Autotest.AutotestArgs.Port ?? instance?.DefaultPort.Value ?? 25565;
+        // Autotest runs are local-only; never open a Steam listener for them.
+        public static bool EnableSteam => !Autotest.AutotestArgs.Enabled && (instance?.EnableSteamConnection.Value ?? true);
         public static bool LobbyJoinable => instance?.FriendsCanJoinSteamGame.Value ?? true;
         public static bool ShouldShowFirstTimerMessage => instance?.ShowFirstTimerMessage.Value ?? true;
 
