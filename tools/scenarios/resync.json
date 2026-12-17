@@ -3,10 +3,23 @@
   "description": "The client desyncs at tick 100; the host resyncs all clients (as if clicking 'Resync All Clients'); after the reload both must stay in sync for 300 ticks.",
   "save": "DeezWoodz/DeezWoodz (6).timber",
   "ticks": 300,
-  "stopOnDesync": false,
-  "expect": { "outcome": "completed", "resyncs": 1 },
+  "timeoutSec": 600,
+  "requiresMods": ["Harmony", "eMka.ModSettings", "beaverbuddies"],
+  "ignoreErrors": ["Unable to read PAT"],
+  "instances": [
+    { "role": "host", "keepAlive": true, "waitFor": "\\[BeaverBuddies\\] Host listening" },
+    { "role": "client" }
+  ],
+  "expect": {
+    "status": "completed",
+    "counters": { "bb.desyncs": 1, "bb.resyncs": 1 },
+    "compare": [ { "series": "bb.hashes", "between": ["host", "client"], "mode": "matchFinalEpoch" } ]
+  },
   "triggers": [
-    { "at": "tick", "tick": 100, "epoch": 0, "role": "client", "action": "injectDesync" },
-    { "at": "desync", "role": "host", "action": "resync" }
+    { "at": "mainMenu", "role": "host", "action": "bb.host", "args": { "port": 25599 } },
+    { "at": "mainMenu", "role": "client", "action": "bb.connect", "args": { "port": 25599 } },
+    { "at": "bb.loaded", "role": "host", "delaySec": 2, "times": 0, "action": "setSpeed", "args": { "speed": 3 } },
+    { "at": "tick", "tick": 100, "epoch": 0, "role": "client", "action": "advanceRandom" },
+    { "at": "bb.desync", "role": "host", "action": "bb.resync" }
   ]
 }

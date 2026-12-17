@@ -548,6 +548,8 @@ namespace BeaverBuddies
                 Plugin.Log("Resync: reload complete; acknowledging to host");
                 SendControlEventNow(new ClientResyncedEvent());
             }
+
+            TestAutomation.BeaverBuddiesAutomation.OnLoaded();
         }
 
         // TODO: Find a better callback way of waiting until initial game
@@ -663,7 +665,7 @@ namespace BeaverBuddies
                 $"Order hash: {TEBPatcher.EntityUpdateHash:X8}; " +
                 $"Move hash: {TEBPatcher.PositionHash:X8}; " +
                 $"Random s0: {UnityEngine.Random.state.s0:X8}");
-            Autotest.AutotestGameService.OnTick(ticksSinceLoad,
+            TestAutomation.BeaverBuddiesAutomation.OnTick(ticksSinceLoad,
                 TEBPatcher.EntityUpdateHash, TEBPatcher.PositionHash,
                 UnityEngine.Random.state.s0);
 

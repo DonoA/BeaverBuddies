@@ -1,10 +1,25 @@
 {
   "name": "desync-detected",
-  "description": "Self-test of desync detection: the client's RNG is pushed off at tick 100, so the run must end in a detected desync.",
+  "description": "Self-test of desync detection: the client's RNG is pushed off at tick 100, so both sides must report a desync.",
   "save": "DeezWoodz/DeezWoodz (6).timber",
   "ticks": 300,
-  "expect": { "outcome": "desync" },
+  "timeoutSec": 600,
+  "requiresMods": ["Harmony", "eMka.ModSettings", "beaverbuddies"],
+  "ignoreErrors": ["Unable to read PAT"],
+  "instances": [
+    { "role": "host", "keepAlive": true, "waitFor": "\\[BeaverBuddies\\] Host listening" },
+    { "role": "client" }
+  ],
+  "expect": {
+    "status": "desync",
+    "counters": { "bb.desyncs": 1 },
+    "compare": [ { "series": "bb.hashes", "between": ["host", "client"], "mode": "mismatch" } ]
+  },
   "triggers": [
-    { "at": "tick", "tick": 100, "role": "client", "action": "injectDesync" }
+    { "at": "mainMenu", "role": "host", "action": "bb.host", "args": { "port": 25599 } },
+    { "at": "mainMenu", "role": "client", "action": "bb.connect", "args": { "port": 25599 } },
+    { "at": "bb.loaded", "role": "host", "delaySec": 2, "times": 0, "action": "setSpeed", "args": { "speed": 3 } },
+    { "at": "tick", "tick": 100, "role": "client", "action": "advanceRandom" },
+    { "at": "bb.desync", "action": "finish", "args": { "status": "desync" } }
   ]
 }

@@ -3,7 +3,22 @@
   "description": "Host and client play 300 ticks; hashes must match on every tick.",
   "save": "DeezWoodz/DeezWoodz (6).timber",
   "ticks": 300,
-  "speed": 3,
-  "expect": { "outcome": "completed", "resyncs": 0 },
-  "triggers": []
+  "timeoutSec": 600,
+  "requiresMods": ["Harmony", "eMka.ModSettings", "beaverbuddies"],
+  "ignoreErrors": ["Unable to read PAT"],
+  "instances": [
+    { "role": "host", "keepAlive": true, "waitFor": "\\[BeaverBuddies\\] Host listening" },
+    { "role": "client" }
+  ],
+  "expect": {
+    "status": "completed",
+    "counters": { "bb.desyncs": 0, "bb.resyncs": 0 },
+    "compare": [ { "series": "bb.hashes", "between": ["host", "client"], "mode": "match" } ]
+  },
+  "triggers": [
+    { "at": "mainMenu", "role": "host", "action": "bb.host", "args": { "port": 25599 } },
+    { "at": "mainMenu", "role": "client", "action": "bb.connect", "args": { "port": 25599 } },
+    { "at": "bb.loaded", "role": "host", "delaySec": 2, "times": 0, "action": "setSpeed", "args": { "speed": 3 } },
+    { "at": "bb.desync", "action": "finish", "args": { "status": "desync" } }
+  ]
 }

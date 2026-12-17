@@ -187,7 +187,7 @@ namespace BeaverBuddies.Events
 
         public override void Replay(IReplayContext context)
         {
-            Autotest.AutotestGameService.NotifyDesync(desyncID, desyncTrace);
+            TestAutomation.BeaverBuddiesAutomation.NotifyDesync(desyncID);
             context.GetSingleton<ReplayService>().SetTargetSpeed(0);
             bool isHost = EventIO.Get() is ServerEventIO;
             if (isHost)

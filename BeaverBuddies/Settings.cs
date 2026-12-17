@@ -119,9 +119,11 @@ namespace BeaverBuddies
         public static bool Debug => TemporarilyDebug || (instance?.AlwaysTrace.Value ?? false);
 
         public static bool VerboseLogging => !(instance?.SilenceLogging.Value == true);
-        public static int Port => Autotest.AutotestArgs.Port ?? instance?.DefaultPort.Value ?? 25565;
-        // Autotest runs are local-only; never open a Steam listener for them.
-        public static bool EnableSteam => !Autotest.AutotestArgs.Enabled && (instance?.EnableSteamConnection.Value ?? true);
+        /// <summary>Set by test automation to use a fixed port without changing the player's setting.</summary>
+        public static int? PortOverride { get; set; }
+        public static int Port => PortOverride ?? instance?.DefaultPort.Value ?? 25565;
+        // Automated test runs are local-only; never open a Steam listener for them.
+        public static bool EnableSteam => !TestAutomation.AutomationBridge.Enabled && (instance?.EnableSteamConnection.Value ?? true);
         public static bool LobbyJoinable => instance?.FriendsCanJoinSteamGame.Value ?? true;
         public static bool ShouldShowFirstTimerMessage => instance?.ShowFirstTimerMessage.Value ?? true;
 

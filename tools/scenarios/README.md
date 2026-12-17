@@ -1,95 +1,60 @@
-# Autotest scenarios
+# BeaverBuddies test scenarios
 
-Run one with:
+These run through the
+[TimberbornAutomation](https://github.com/DonoA/TimberbornAutomation) test
+mod: it plays a co-op game with no user input, a host and a client on one PC,
+and checks the results. That mod's README describes the scenario format,
+triggers and expectations. This page covers only what BeaverBuddies adds.
 
 ```powershell
 ./tools/autotest.ps1 -Scenario tools/scenarios/resync.json
 ```
 
-The script builds the mod, starts a host and a client Timberborn instance on
-localhost, runs the scenario and compares the per-tick determinism hashes
-(order, move, random s0) of both. Exit code 0 = pass, 1 = fail, 2 = setup
-problem. Output goes to `autotest-results/<timestamp>/`.
+The script builds both mods, then calls TimberbornAutomation's runner. It
+expects a checkout of TimberbornAutomation next to this repo; use
+`-AutomationDir` or `TIMBERBORN_AUTOMATION` to point elsewhere. Pass
+`-NoBuild` to skip building. Results go to `autotest-results/`. Exit code:
+0 = pass, 1 = fail, 2 = setup problem.
 
-## Format
+| Scenario | Checks |
+|---|---|
+| `basic.json` | 300 ticks with host and client hashes matching on every tick |
+| `desync-detected.json` | A desync forced on the client is detected on both sides |
+| `resync.json` | After a desync, "Resync All Clients" brings the client back, and the next 300 ticks match |
 
-```jsonc
-{
-  "name": "resync",
-  "save": "DeezWoodz/DeezWoodz (6).timber", // relative to Documents/Timberborn/Saves, or absolute
-  "ticks": 300,          // ticks to run (per epoch; see below)
-  "speed": 3,            // game speed the host sets
-  "timeoutSec": 600,
-  "stopOnDesync": true,  // false if triggers handle the desync (e.g. resync)
-  "expect": {
-    "outcome": "completed", // or "desync"
-    "resyncs": 0            // number of resync reloads expected
-  },
-  "triggers": [
-    { "at": "tick", "tick": 100, "epoch": 0, "role": "client", "action": "injectDesync" },
-    { "at": "desync", "role": "host", "action": "resync" }
-  ]
-}
-```
+## What BeaverBuddies adds
 
-`-SaveFile`, `-Ticks`, `-Speed` and `-TimeoutSec` on the script override the
-scenario's values.
-
-An **epoch** is one load of the game: epoch 0 is the original load, and each
-resync reload starts a new epoch with ticks counting from 0 again. Hashes are
-compared within each epoch. A mismatch before the final epoch is accepted
-when `expect.resyncs > 0` (it is what caused the resync); the final epoch must
-match on every tick.
-
-## Triggers
-
-A trigger runs an `action` when the mod reaches a checkpoint (`at`).
-
-| Field   | Meaning |
-|---------|---------|
-| `at`    | Checkpoint name (below) |
-| `tick`  | For `tick`: which tick |
-| `epoch` | Only fire in this epoch (optional) |
-| `role`  | `host`, `client` or `any` (default) |
-| `action`| Action name (below) |
-| `args`  | Action arguments (object) |
-| `times` | How often it may fire; default 1, 0 = unlimited |
-
-### Checkpoints
-
-| Name | When |
-|------|------|
-| `mainMenu` | Main menu is ready, before hosting/connecting |
-| `gameLoaded` | Co-op game finished loading (again after each resync) |
-| `tick` | End of a tick's IO (actions run immediately, at the tick boundary) |
-| `desync` | A desync was detected or reported (once per epoch) |
-| `resyncStarted` | A resync reload is starting |
-
-Actions for every checkpoint except `tick` run on the next frame, never
-inside event replay.
+The code is in `BeaverBuddies/TestAutomation/`. BeaverBuddies finds the
+automation mod by reflection, so it builds and runs without it. None of
+this does anything unless that mod is installed and the game was started
+with `-automation`.
 
 ### Actions
 
 | Name | Args | Does |
-|------|------|------|
-| `injectDesync` | | Advances the RNG so this instance desyncs |
-| `resync` | | Host: resync all clients (same as "Resync All Clients") |
-| `setSpeed` | `speed` | Changes game speed like a player (replicated) |
-| `log` | `message` | Writes to the game log |
-| `finish` | `status` | Ends the run now with this status |
+|---|---|---|
+| `bb.host` | `settlement` (`Automation`), `save` (`scenario`), `clients` (1), `port` | Main menu: start a co-op server, wait for the clients to connect, then load the save. Logs `[BeaverBuddies] Host listening` once the server is up; the client instance's start waits for that line |
+| `bb.connect` | `address` (`127.0.0.1`), `port` | Main menu: connect to the host, retrying until it is listening |
+| `bb.resync` | | Host: resync all clients (same as the "Resync All Clients" button) |
+| `bb.trace` | | Turn on desync tracing for this session |
 
-### Adding an action
+### Checkpoints
 
-Register it in `AutotestTriggers.RegisterBuiltInActions`
-(`BeaverBuddies/Autotest/AutotestTriggers.cs`):
+| Name | When |
+|---|---|
+| `bb.loaded` | A co-op game is loaded and ready, including after each resync reload. Unpause from here, not from `gameLoaded`; a speed change before this point isn't sent to the other players |
+| `bb.desync` | A desync was detected or reported (once per resync epoch) |
+| `bb.resyncStarted` | A resync reload is starting |
 
-```csharp
-RegisterAction("myAction", ctx =>
-{
-    // ctx.ReplayService (null outside a game), ctx.Tick, ctx.Epoch, ctx.Args
-});
-```
+### Counters and series
 
-To add a checkpoint, call `AutotestTriggers.Raise("name", tick, replayService)`
-where it happens, and list it in `Checkpoints`. Prefer a trigger to a new
-`-bb*` command-line flag.
+| Name | Meaning |
+|---|---|
+| `bb.desyncs`, `bb.resyncs` | Counts for this session |
+| `bb.hashes` | Each tick's `order`, `move` and random `s0` hashes; compare them between `host` and `client` |
+
+Each resync reload is a new game load, so it starts a new epoch, and ticks
+count from 0 again.
+
+The host instance is `keepAlive`. It keeps serving the client after reaching
+its own tick count, and the runner stops it once the client is done.
