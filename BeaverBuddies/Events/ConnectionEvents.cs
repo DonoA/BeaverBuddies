@@ -61,12 +61,65 @@ namespace BeaverBuddies.Events
             return message;
         }
     }
+    
+    /**
+     * Sent by the host to resync all clients: carries the host's current
+     * save, which every client reloads with the same seed as the host (the
+     * same way they loaded it on joining), replacing the diverged world.
+     * See ResyncState for the full protocol.
+     */
+    [Serializable]
+    public class ResyncLoadEvent : ReplayEvent
+    {
+        public string mapBase64;
+
+        public override bool IsControlEvent => true;
+
+        public override void Replay(IReplayContext context)
+        {
+            // The host sends this directly and has already reloaded itself.
+            if (!(EventIO.Get() is ClientEventIO client)) return;
+
+            Plugin.Log("Resync: received host save; reloading");
+            RehostingService rehostingService = context.GetSingleton<RehostingService>();
+            rehostingService.CloseClientPopup();
+            byte[] mapBytes = Convert.FromBase64String(mapBase64);
+
+            // Anything still queued belongs to the old timeline.
+            client.NetBase?.ClearReceivedEvents();
+            ResyncState.ClientLoadingResync = true;
+            ResyncState.BeginResyncLoad();
+            rehostingService.LoadResyncMap(mapBytes);
+        }
+
+        public override string ToActionString()
+        {
+            return "Resyncing all clients to the host's save";
+        }
+    }
+
+    /**
+     * Sent by a client once it has finished reloading for a resync. The
+     * host holds ticking until every client has acknowledged.
+     */
+    [Serializable]
+    public class ClientResyncedEvent : ReplayEvent
+    {
+        public override bool IsControlEvent => true;
+
+        public override void Replay(IReplayContext context)
+        {
+            context.GetSingleton<ReplayService>().OnClientResynced();
+        }
+    }
 
     [Serializable]
     public class ClientDesyncedEvent : ReplayEvent
     {
         public string desyncID;
         public string desyncTrace;
+
+        public override bool IsControlEvent => true;
 
         private void ConfirmConsent(IReplayContext context, Action confirmCallback)
         {
@@ -135,11 +188,30 @@ namespace BeaverBuddies.Events
         public override void Replay(IReplayContext context)
         {
             Autotest.AutotestGameService.NotifyDesync(desyncID, desyncTrace);
-            ReplayService replayService = context.GetSingleton<ReplayService>();
-            replayService.SetTargetSpeed(0);
+            context.GetSingleton<ReplayService>().SetTargetSpeed(0);
+            bool isHost = EventIO.Get() is ServerEventIO;
+            if (isHost)
+            {
+                ServerDesync(context);
+            }
+            else
+            {
+                ClientDesync(context);
+            }
+        }
+
+        public override string ToActionString()
+        {
+            return "Alerting users of desync";
+        }
+
+        private void ServerDesync(IReplayContext context)
+        {
+            // Several clients may report the same desync; one resync covers all.
+            if (ResyncState.HostResyncInProgress) return;
+
             ReportingService reportingService = context.GetSingleton<ReportingService>();
             RehostingService rehostingService = context.GetSingleton<RehostingService>();
-            GameSaveRepository repository = context.GetSingleton<GameSaveRepository>();
             var shower = context.GetSingleton<DialogBoxShower>();
             ILoc _loc = shower._loc;
             Button infoButton = null;
@@ -167,51 +239,37 @@ namespace BeaverBuddies.Events
                     TurnOnTracing(infoCallback);
                 }
             };
-            bool isHost = EventIO.Get() is ServerEventIO;
             Action reconnectAction = () =>
             {
-                if (isHost)
-                {
-                    if (!rehostingService.RehostGame())
-                    {
-                        shower.Create()
-                            .SetLocalizedMessage("BeaverBuddies.ClientDesynced.FailedToRehostMessage")
-                            .Show();
-                    }
-                }
-                else
-                {
-                    context.GetSingleton<ClientConnectionService>()
-                    ?.ConnectOrShowFailureMessage();
-                }
+                // Instead of a full rehost (everyone reconnects), send the
+                // host's save to all clients and reload in place.
+                rehostingService.ResyncAllClients(context);
             };
 
+            string bugReportMessageKey = Settings.Debug
+                ? "BeaverBuddies.ClientDesynced.PostBugReportButton"
+                : "BeaverBuddies.ClientDesynced.EnableTracing";
 
-            string reconnectText = isHost ? _loc.T("BeaverBuddies.ClientDesynced.SaveAndRehostButton") : _loc.T("BeaverBuddies.ClientDesynced.WaitForRehostButton");
-            string reconnectMessage = _loc.T("BeaverBuddies.ClientDesynced.Message");
-            string bugReportMessageKey;
-            if (Settings.Debug)
-            {
-                bugReportMessageKey = "BeaverBuddies.ClientDesynced.PostBugReportButton";
-            }
-            else
-            {
-                reconnectMessage += "\n\n" + _loc.T("BeaverBuddies.ClientDesynced.NeedToEnableTracing");
-                bugReportMessageKey = "BeaverBuddies.ClientDesynced.EnableTracing";
-            }
-
-
-
-            var builder = shower.Create().SetMessage(reconnectMessage);
+            var builder = shower.Create().SetMessage("Client desynced");
             if (reportingService.HasAccessToken)
             {
                 // Only show the bug report button if we have the ability to post it
                 builder.SetInfoButton(bugReportAction, _loc.T(bugReportMessageKey));
             }
-            DialogBox box = builder.SetConfirmButton(reconnectAction, reconnectText)
+            DialogBox box = builder.SetConfirmButton(reconnectAction, "Resync All Clients")
                 .SetDefaultCancelButton()
                 .Show();
             infoButton = box.GetPanel().Q<Button>("InfoButton");
+        }
+
+        private void ClientDesync(IReplayContext context)
+        {
+            // Every client (not just the one that desynced) will be reloaded,
+            // so all stop playing world events until the resync arrives.
+            ReplayService replayService = context.GetSingleton<ReplayService>();
+            replayService.SetTargetSpeed(0);
+            replayService.EnterAwaitingResync();
+            context.GetSingleton<RehostingService>().ShowClientPopup(context);
         }
     }
 }

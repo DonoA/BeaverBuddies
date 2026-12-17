@@ -406,6 +406,35 @@ namespace TimberNet
             return FilterEvents(toProcess);
         }
 
+        /**
+         * Drops all received events that have not yet been processed.
+         * Used when the game is reloaded mid-session (resync): any queued
+         * events belong to the old timeline and must not be replayed.
+         */
+        public void ClearReceivedEvents()
+        {
+            while (receivedEventQueue.TryDequeue(out _)) { }
+            int count = receivedEvents.Count;
+            receivedEvents.Clear();
+            Log($"Cleared {count} received events");
+        }
+
+        /**
+         * Host only: restarts the tick count (after a mid-session reload)
+         * and re-stamps any events received since the reload began (they
+         * may have been stamped with the old timeline's tick).
+         */
+        public void RestartTimeline(int tick)
+        {
+            TickCount = tick;
+            ProcessReceivedEventsQueue();
+            foreach (JObject e in receivedEvents)
+            {
+                e[TICKS_KEY] = tick;
+            }
+            Log($"Restarted timeline at tick {tick} with {receivedEvents.Count} pending events");
+        }
+
         public bool HasEventsForTick(int tickSinceLoad)
         {
             Update();

@@ -1,0 +1,12 @@
+{
+  "name": "resync",
+  "description": "The client desyncs at tick 100; the host resyncs all clients (as if clicking 'Resync All Clients'); after the reload both must stay in sync for 300 ticks.",
+  "save": "DeezWoodz/DeezWoodz (6).timber",
+  "ticks": 300,
+  "stopOnDesync": false,
+  "expect": { "outcome": "completed", "resyncs": 1 },
+  "triggers": [
+    { "at": "tick", "tick": 100, "epoch": 0, "role": "client", "action": "injectDesync" },
+    { "at": "desync", "role": "host", "action": "resync" }
+  ]
+}

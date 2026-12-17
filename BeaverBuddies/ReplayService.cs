@@ -230,6 +230,10 @@ namespace BeaverBuddies
         {
             Plugin.Log("PostLoad");
             _determinismService.UnityThread = Thread.CurrentThread;
+            // The order/move hashes accumulate; restart them on every load so
+            // all players compare from the same point (they would otherwise
+            // carry each machine's history from before a resync reload).
+            TEBPatcher.SetHashes(0, 0);
         }
 
         private T AddSingleton<T>(T singleton)
@@ -296,6 +300,12 @@ namespace BeaverBuddies
                 Plugin.LogWarning($"Warning, replaying events when bucket != 0: {_tickingService.NextBucket}");
             }
 
+            if (AwaitingResync)
+            {
+                ReplayControlEventsWhileAwaitingResync();
+                return;
+            }
+
             // Start with any events received from connected users
             List<ReplayEvent> eventsToReplay = ReadEventsFromIO(TicksSinceLoad);
             // Then add any from this user that have been deferred
@@ -316,14 +326,22 @@ namespace BeaverBuddies
                 if (eventTime < currentTick)
                 {
                     Plugin.LogWarning($"Event past time: {eventTime} < {currentTick}");
+
                 }
-                //Plugin.Log($"Replaying event [{replayEvent.ticksSinceLoad}]: {replayEvent.type}");
-                
-                // If this event was played (e.g. on the server) and recorded a 
+                // A desync detected earlier in this batch: the rest is handled
+                // by ReplayControlEventsWhileAwaitingResync.
+                if (AwaitingResync && !replayEvent.IsControlEvent)
+                {
+                    Plugin.Log($"Awaiting resync; skipping event [{replayEvent.ticksSinceLoad}]: {replayEvent.type}");
+                    continue;
+                }
+
+                Plugin.Log($"Replaying event [{replayEvent.ticksSinceLoad}]: {replayEvent.type}");
+
+                // If this event was played (e.g. on the server) and recorded a
                 // random state, make sure we're in the same state.
-                // Skip if we're in Debug mode, since we'll get more details
-                // if we look at the full trace.
-                if (!Settings.Debug && replayEvent.randomS0Before != null)
+                // Control events skip this: they must reach a desynced client.
+                if (!replayEvent.IsControlEvent && replayEvent.randomS0Before != null)
                 {
                     int s0 = UnityEngine.Random.state.s0;
                     int randomS0Before = (int)replayEvent.randomS0Before;
@@ -331,7 +349,9 @@ namespace BeaverBuddies
                     {
                         Plugin.LogWarning($"Random state mismatch: {s0:X8} != {randomS0Before:X8}");
                         HandleDesync();
-                        break;
+                        // Skip this event; later world events are skipped as
+                        // AwaitingResync, but later control events still play.
+                        continue;
                     }
                 }
                 try
@@ -348,36 +368,109 @@ namespace BeaverBuddies
                 } catch (Exception e)
                 {
                     Plugin.LogError($"Failed to replay event: {e}");
-                    Plugin.LogError(e.ToString());
                 }
             }
             IsReplayingEvents = false;
         }
 
+        /**
+         * True on a client from detecting a desync (or hearing about one)
+         * until the host's resync reload replaces this ReplayService.
+         * Unlike IsDesynced, the connection stays open so the resync can arrive.
+         */
+        public bool AwaitingResync { get; private set; } = false;
+
+        /**
+         * While awaiting a resync, this client's world is about to be replaced
+         * by the host's save, so world events are discarded (deliberately).
+         * Ticks no longer matter either: the client is paused and can't
+         * advance to the tick the host stamped the resync with, so read every
+         * queued event regardless of tick and play only the control events.
+         */
+        private void ReplayControlEventsWhileAwaitingResync()
+        {
+            // (This also sets the IO's tick count to int.MaxValue; that only
+            // affects TicksBehind, which is irrelevant until the reload resets it.)
+            List<ReplayEvent> events = ReadEventsFromIO(int.MaxValue);
+            IsReplayingEvents = true;
+            try
+            {
+                foreach (ReplayEvent replayEvent in events)
+                {
+                    if (!replayEvent.IsControlEvent)
+                    {
+                        Plugin.Log($"Awaiting resync; skipping event [{replayEvent.ticksSinceLoad}]: {replayEvent.type}");
+                        continue;
+                    }
+                    Plugin.Log($"Awaiting resync; replaying control event [{replayEvent.ticksSinceLoad}]: {replayEvent.type}");
+                    try
+                    {
+                        replayEvent.Replay(this);
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.LogError($"Failed to replay event: {e}");
+                    }
+                }
+            }
+            finally
+            {
+                IsReplayingEvents = false;
+            }
+        }
+
+        public void EnterAwaitingResync()
+        {
+            if (AwaitingResync) return;
+            AwaitingResync = true;
+            Plugin.Log("Awaiting resync from host; world events will be skipped");
+        }
+
         public void HandleDesync()
         {
-            if (IsDesynced) return;
+            // Only report once: until the resync arrives, every event from
+            // the host will mismatch.
+            if (AwaitingResync) return;
+            EnterAwaitingResync();
 
             ClientDesyncedEvent e = new ClientDesyncedEvent()
             {
                 desyncID = DesyncDetecterService.GetLastDesyncID(),
                 desyncTrace = DesyncDetecterService.GetLastDesyncTrace(),
             };
-            // Set IsDesynced to true so event play instead of sending
-            // to the host, allowing the Client to continue play.
-            IsDesynced = true;
-            // Don't use EnqueueEventForSending because it shouldn't
-            // have a random state set.
-            eventsToSend.Enqueue(e);
             e.Replay(this);
-            // Send events immediately to get this event out before resetting
-            // the EventIO
-            // TODO: This only works because sending events is currently a synchronous
-            // operation, and it really shouldn't be, so this is a short-term fix!
-            SendEvents();
+            SendControlEventNow(e);
             // Pause
             SpeedChangePatcher.SetSpeedSilentlyNow(_speedManager, 0);
-            EventIO.Reset();
+            Plugin.Log($"Game paused until resync");
+        }
+
+        /**
+         * Sends a control event immediately, bypassing the normal queue and
+         * any outgoing hold. Control events don't carry a random state.
+         */
+        public void SendControlEventNow(ReplayEvent e)
+        {
+            eventsToSend.Enqueue(e);
+            SendEvents(force: true);
+        }
+
+        /** Host: a resync reload is waiting for client acknowledgements. */
+        private bool WaitingForResyncAcks => io is ServerEventIO && ResyncState.PendingClientAcks > 0;
+
+        /** Host: called when a client acknowledges a resync reload. */
+        public void OnClientResynced()
+        {
+            if (!(io is ServerEventIO) || ResyncState.PendingClientAcks <= 0) return;
+            ResyncState.PendingClientAcks--;
+            Plugin.Log($"Resync: client acknowledged; {ResyncState.PendingClientAcks} remaining");
+            if (ResyncState.PendingClientAcks == 0)
+            {
+                ResyncState.HostResyncInProgress = false;
+                Plugin.Log("Resync: all clients reloaded; resuming");
+                SendEvents();
+                UpdateSpeed();
+            }
         }
 
         /**
@@ -396,14 +489,18 @@ namespace BeaverBuddies
                 (EventIO.ShouldPlayPatchedEvents || replayEvent is HeartbeatEvent))
             {
                 replayEvent.randomS0Before = UnityEngine.Random.state.s0;
-                //Plugin.Log($"Recording event s0: {replayEvent.randomS0Before}");
+                Plugin.Log($"Recording event s0: {replayEvent.randomS0Before}");
             }
             eventsToSend.Enqueue(replayEvent);
         }
 
-        private void SendEvents()
+        private void SendEvents(bool force = false)
         {
             if (EventIO.IsNull) return;
+            // After a resync reload, hold the host's new-timeline events until
+            // every client has reloaded; otherwise a still-reloading client
+            // could receive them while on the old timeline.
+            if (!force && WaitingForResyncAcks) return;
             List<ReplayEvent> events = new List<ReplayEvent>();
             while (eventsToSend.TryDequeue(out ReplayEvent replayEvent))
             {
@@ -426,6 +523,7 @@ namespace BeaverBuddies
          */
         private void DoTickIO()
         {
+            // Plugin.Log($"Ticking");
             ReplayEvents();
             SendEvents();
         }
@@ -436,6 +534,20 @@ namespace BeaverBuddies
             DesyncDetecterService.StartTick(ticksSinceLoad);
 
             IsLoaded = true;
+
+            if (io is ServerEventIO server && ResyncState.HostResyncInProgress)
+            {
+                // The new timeline starts at tick 0; client acks may already
+                // have arrived stamped with the old timeline's tick.
+                server.NetBase?.RestartTimeline(ticksSinceLoad);
+            }
+
+            if (io is ClientEventIO && ResyncState.ClientLoadingResync)
+            {
+                ResyncState.ClientLoadingResync = false;
+                Plugin.Log("Resync: reload complete; acknowledging to host");
+                SendControlEventNow(new ClientResyncedEvent());
+            }
         }
 
         // TODO: Find a better callback way of waiting until initial game
@@ -459,7 +571,9 @@ namespace BeaverBuddies
             // Only replay events on Update if we're paused by the user.
             // Also only send events if paused, so the client doesn't play
             // then before the end of the tick.
-            if (_speedManager.CurrentSpeed == 0 && TargetSpeed == 0)
+            // The host waiting for resync acks is held paused at a tick
+            // boundary, so it's safe to do IO (it must, to receive the acks).
+            if (_speedManager.CurrentSpeed == 0 && (TargetSpeed == 0 || WaitingForResyncAcks))
             {
                 DoTickIO();
             }
@@ -476,7 +590,10 @@ namespace BeaverBuddies
         {
             if (EventIO.IsNull) return;
 
-            if (io.IsOutOfEvents)
+            // Stay paused while a resync is pending on either side. (A client
+            // awaiting resync must not "catch up" to the host: ticking is
+            // blocked, and it only reads events while its speed is 0.)
+            if (io.IsOutOfEvents || WaitingForResyncAcks || AwaitingResync)
             {
                 // Also pause the game (silently) if we're out of events
                 if (_speedManager.CurrentSpeed != 0)

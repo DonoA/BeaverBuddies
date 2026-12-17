@@ -22,6 +22,15 @@ namespace BeaverBuddies.Events
 
         public string type => GetType().Name;
 
+        /**
+         * Control events manage the session itself (desync, resync) rather
+         * than the game world. They skip the random-state check (a desynced
+         * client would always fail it) and still play while a client is
+         * waiting for a resync, when world events are discarded.
+         */
+        [Newtonsoft.Json.JsonIgnore]
+        public virtual bool IsControlEvent => false;
+
         public int CompareTo(ReplayEvent other)
         {
             if (other == null)

@@ -8,10 +8,19 @@ namespace BeaverBuddies.Autotest
 {
     public class TickRecord
     {
+        public int epoch;
         public int tick;
         public string order;
         public string move;
         public string s0;
+    }
+
+    public class CheckpointRecord
+    {
+        public int epoch;
+        public int tick;
+        public string checkpoint;
+        public string action;
     }
 
     /// <summary>
@@ -26,6 +35,8 @@ namespace BeaverBuddies.Autotest
         private static readonly object lockObj = new object();
         private static readonly List<TickRecord> ticks = new List<TickRecord>();
         private static readonly List<string> errors = new List<string>();
+        private static readonly List<CheckpointRecord> checkpoints = new List<CheckpointRecord>();
+        private static int desyncs = 0;
         private static int errorCount = 0;
         private static bool finished = false;
 
@@ -38,6 +49,9 @@ namespace BeaverBuddies.Autotest
             // focused must keep updating or the other side stalls.
             Application.runInBackground = true;
             Application.logMessageReceivedThreaded += OnLog;
+            AutotestTriggers.Load(AutotestArgs.ScenarioPath);
+            Connect.ResyncState.OnResyncLoad += epoch =>
+                AutotestTriggers.Raise(Checkpoints.ResyncStarted, LastTick, null);
             Plugin.Log($"[Autotest] Enabled: role={AutotestArgs.RoleName} " +
                 $"save={AutotestArgs.Settlement}/{AutotestArgs.Save} ticks={AutotestArgs.Ticks} " +
                 $"port={AutotestArgs.Port} out={AutotestArgs.OutDir}");
@@ -67,12 +81,26 @@ namespace BeaverBuddies.Autotest
             {
                 ticks.Add(new TickRecord()
                 {
+                    epoch = Connect.ResyncState.Epoch,
                     tick = tick,
                     order = orderHash.ToString("X8"),
                     move = moveHash.ToString("X8"),
                     s0 = s0.ToString("X8"),
                 });
             }
+        }
+
+        public static void RecordCheckpoint(string checkpoint, int tick, int epoch, string action)
+        {
+            lock (lockObj)
+            {
+                checkpoints.Add(new CheckpointRecord() { epoch = epoch, tick = tick, checkpoint = checkpoint, action = action });
+            }
+        }
+
+        public static void RecordDesync()
+        {
+            lock (lockObj) desyncs++;
         }
 
         public static int LastTick
@@ -114,7 +142,12 @@ namespace BeaverBuddies.Autotest
                         status,
                         detail,
                         modVersion = Plugin.Version,
+                        scenario = AutotestTriggers.Scenario.name,
                         targetTicks = AutotestArgs.Ticks,
+                        epoch = Connect.ResyncState.Epoch,
+                        resyncs = Connect.ResyncState.Epoch,
+                        desyncs,
+                        checkpoints,
                         lastTick = ticks.Count == 0 ? 0 : ticks[ticks.Count - 1].tick,
                         realtimeSeconds = Time.realtimeSinceStartup,
                         errorCount,

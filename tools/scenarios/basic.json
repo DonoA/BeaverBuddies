@@ -1,0 +1,9 @@
+{
+  "name": "basic",
+  "description": "Host and client play 300 ticks; hashes must match on every tick.",
+  "save": "DeezWoodz/DeezWoodz (6).timber",
+  "ticks": 300,
+  "speed": 3,
+  "expect": { "outcome": "completed", "resyncs": 0 },
+  "triggers": []
+}

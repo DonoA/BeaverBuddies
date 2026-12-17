@@ -178,6 +178,16 @@ namespace BeaverBuddies.Connect
 
         private void LoadMap(byte[] mapBytes)
         {
+            LoadMapBytes(_gameSaveRepository, _gameSceneLoader, mapBytes);
+        }
+
+        /// <summary>
+        /// Writes a save received from the host and loads it. Used for the
+        /// initial join and for an in-session resync, which must load
+        /// identically on every machine.
+        /// </summary>
+        public static void LoadMapBytes(GameSaveRepository gameSaveRepository, GameSceneLoader gameSceneLoader, byte[] mapBytes)
+        {
             // Clean up our current co-op state before loading,
             // so we don't, for example, end up ticking the client before
             // it's actually loaded.
@@ -186,15 +196,15 @@ namespace BeaverBuddies.Connect
             Plugin.Log("Loading map");
             //string saveName = Guid.NewGuid().ToString();
             string saveName = TimberNetBase.GetHashCode(mapBytes).ToString("X8");
-            SaveReference saveRef = new SaveReference("Online Games", new SettlementReference(saveName, _gameSaveRepository.DefaultSaveDirectory));
-            Stream stream = _gameSaveRepository.CreateSaveSkippingNameValidation(saveRef);
+            SaveReference saveRef = new SaveReference("Online Games", new SettlementReference(saveName, gameSaveRepository.DefaultSaveDirectory));
+            Stream stream = gameSaveRepository.CreateSaveSkippingNameValidation(saveRef);
             stream.Write(mapBytes);
             stream.Close();
 
             // Set the RNG seed before loading the map
             // The server does the same
             DeterminismService.InitGameStartState(mapBytes);
-            _gameSceneLoader.StartSaveGame(saveRef);
+            gameSceneLoader.StartSaveGame(saveRef);
         }
 
         public void UpdateSingleton()

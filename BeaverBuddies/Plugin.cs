@@ -76,6 +76,7 @@ namespace BeaverBuddies
             // so it's best to reset everything.
             SingletonManager.Reset();
             EventIO.Reset();
+            ResyncState.Reset();
 
             Plugin.Log($"Registering Main Menu Services");
             containerDefinition.Bind<ClientConnectionService>().AsSingleton();

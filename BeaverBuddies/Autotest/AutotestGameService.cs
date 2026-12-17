@@ -1,3 +1,4 @@
+using BeaverBuddies.Connect;
 using BeaverBuddies.IO;
 using System;
 using Timberborn.SingletonSystem;
@@ -10,8 +11,10 @@ namespace BeaverBuddies.Autotest
     /// Runs an autotest session once the co-op game has loaded:
     /// the host unpauses at AutotestArgs.Speed (which is replicated to
     /// clients as a normal SpeedSetEvent), every tick's determinism hashes
-    /// are recorded, and once AutotestArgs.Ticks is reached (or a desync,
-    /// or a timeout) the results are written and the game quits.
+    /// are recorded, scenario triggers fire at checkpoints, and once
+    /// AutotestArgs.Ticks is reached (or a desync, or a timeout) the results
+    /// are written and the game quits.
+    /// A new instance is created for every load, including resync reloads.
     /// Only bound when the game is launched with -bbAutotest.
     /// </summary>
     public class AutotestGameService : IUpdatableSingleton
@@ -21,7 +24,10 @@ namespace BeaverBuddies.Autotest
         private const float HostLingerSeconds = 30f;
         private const float UnpauseDelaySeconds = 2f;
 
-        private static string pendingDesync = null;
+        // Static: desync events arrive during replay (and may arrive twice:
+        // locally and echoed by the host); handle once per epoch.
+        private static int lastDesyncEpoch = -1;
+        private static string desyncDetail = null;
 
         private readonly ReplayService _replayService;
         private readonly SpeedManager _speedManager;
@@ -41,19 +47,19 @@ namespace BeaverBuddies.Autotest
         {
             if (!AutotestArgs.Enabled || AutotestResults.Finished) return;
             AutotestResults.RecordTick(tick, orderHash, moveHash, s0);
-
-            if (AutotestArgs.Role == AutotestRole.Client && tick == AutotestArgs.InjectDesyncAtTick)
-            {
-                Plugin.LogWarning($"[Autotest] Injecting desync at tick {tick}");
-                _ = UnityEngine.Random.value;
-            }
+            AutotestTriggers.Raise(Checkpoints.Tick, tick, null);
         }
 
         /// <summary>Called when a ClientDesyncedEvent is replayed (on host or client).</summary>
         public static void NotifyDesync(string desyncID, string desyncTrace)
         {
             if (!AutotestArgs.Enabled) return;
-            pendingDesync = $"desyncID={desyncID}\n{desyncTrace}";
+            int epoch = ResyncState.Epoch;
+            if (lastDesyncEpoch == epoch) return;
+            lastDesyncEpoch = epoch;
+            desyncDetail = $"epoch={epoch} desyncID={desyncID}\n{desyncTrace}";
+            AutotestResults.RecordDesync();
+            AutotestTriggers.Raise(Checkpoints.Desync, AutotestResults.LastTick, null);
         }
 
         public void UpdateSingleton()
@@ -66,24 +72,28 @@ namespace BeaverBuddies.Autotest
 
             if (Time.realtimeSinceStartup > AutotestArgs.TimeoutSeconds)
             {
-                AutotestResults.Finish("timeout", $"Timed out in game at tick {AutotestResults.LastTick}");
+                AutotestResults.Finish("timeout", $"Timed out in game at tick {AutotestResults.LastTick} (epoch {ResyncState.Epoch})");
                 AutotestResults.Quit(3);
                 return;
             }
 
-            if (pendingDesync != null || _replayService.IsDesynced)
+            if (desyncDetail != null && AutotestTriggers.Scenario.stopOnDesync)
             {
-                AutotestResults.Finish("desync", pendingDesync ?? "ReplayService reported desync");
+                AutotestResults.Finish("desync", desyncDetail);
                 AutotestResults.Quit(2);
                 return;
             }
+
+            AutotestTriggers.RunPending(_replayService);
+            if (AutotestResults.Finished) return;
 
             if (!ReplayService.IsLoaded) return;
             if (loadedTime < 0)
             {
                 loadedTime = Time.realtimeSinceStartup;
-                Plugin.Log("[Autotest] Game loaded");
+                Plugin.Log($"[Autotest] Game loaded (epoch {ResyncState.Epoch})");
                 if (AutotestArgs.Trace) Settings.TemporarilyDebug = true;
+                AutotestTriggers.Raise(Checkpoints.GameLoaded, _replayService.TicksSinceLoad, _replayService);
             }
 
             if (AutotestArgs.Role == AutotestRole.Host && !unpaused &&
@@ -98,7 +108,7 @@ namespace BeaverBuddies.Autotest
 
             if (_replayService.TicksSinceLoad >= AutotestArgs.Ticks)
             {
-                AutotestResults.Finish("completed", $"Reached tick {_replayService.TicksSinceLoad}");
+                AutotestResults.Finish("completed", $"Reached tick {_replayService.TicksSinceLoad} (epoch {ResyncState.Epoch})");
                 if (AutotestArgs.Role == AutotestRole.Host)
                 {
                     hostDoneTime = Time.realtimeSinceStartup;

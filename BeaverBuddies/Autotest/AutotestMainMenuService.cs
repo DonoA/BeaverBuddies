@@ -30,6 +30,7 @@ namespace BeaverBuddies.Autotest
         private readonly ClientConnectionService _clientConnectionService;
 
         private float firstUpdateTime = -1;
+        private bool raisedMainMenu = false;
         private float nextClientAttempt = 0;
         private ServerEventIO serverIO;
         private SaveReference hostSave;
@@ -61,6 +62,14 @@ namespace BeaverBuddies.Autotest
             // Give the main menu a moment to finish initializing.
             if (firstUpdateTime < 0) firstUpdateTime = Time.realtimeSinceStartup;
             if (Time.realtimeSinceStartup - firstUpdateTime < StartDelaySeconds) return;
+
+            if (!raisedMainMenu)
+            {
+                raisedMainMenu = true;
+                AutotestTriggers.Raise(Checkpoints.MainMenu, 0, null);
+            }
+            AutotestTriggers.RunPending(null);
+            if (AutotestResults.Finished) return;
 
             try
             {

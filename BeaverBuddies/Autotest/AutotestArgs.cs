@@ -57,10 +57,10 @@ namespace BeaverBuddies.Autotest
         public static string OutDir { get; } = GetString("bbOut", null);
 
         /// <summary>
-        /// Client only: deliberately advance the RNG at this tick to force a
-        /// desync, to verify that the harness detects one. 0 = off.
+        /// Scenario JSON file with triggers (see Scenario / AutotestTriggers).
+        /// Test behaviour belongs in scenario triggers, not new flags.
         /// </summary>
-        public static int InjectDesyncAtTick { get; } = GetInt("bbInjectDesync", 0);
+        public static string ScenarioPath { get; } = GetString("bbScenario", null);
 
         /// <summary>Turn on desync tracing (Settings.TemporarilyDebug) for the run.</summary>
         public static bool Trace { get; } = Has("bbTrace");

@@ -1,0 +1,10 @@
+{
+  "name": "desync-detected",
+  "description": "Self-test of desync detection: the client's RNG is pushed off at tick 100, so the run must end in a detected desync.",
+  "save": "DeezWoodz/DeezWoodz (6).timber",
+  "ticks": 300,
+  "expect": { "outcome": "desync" },
+  "triggers": [
+    { "at": "tick", "tick": 100, "role": "client", "action": "injectDesync" }
+  ]
+}

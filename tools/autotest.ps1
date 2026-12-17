@@ -4,7 +4,16 @@
   localhost with no user input, and compares their per-tick determinism hashes.
 
 .EXAMPLE
-  ./tools/autotest.ps1 -SaveFile "$HOME\Documents\Timberborn\Saves\Town1\Town1.timber" -Ticks 300
+  ./tools/autotest.ps1 -Scenario tools/scenarios/basic.json
+
+.EXAMPLE
+  ./tools/autotest.ps1 -Scenario tools/scenarios/resync.json -NoBuild -Ticks 500
+
+.NOTES
+  A scenario (tools/scenarios/*.json, see tools/scenarios/README.md) sets the
+  save, run length and expected outcome, and lists triggers: actions the mod
+  runs at checkpoints (a tick, a desync, a load). -SaveFile/-Ticks/-Speed/
+  -TimeoutSec override the scenario's values.
 
 .NOTES
   Exit codes: 0 = pass, 1 = fail (desync / mismatch / errors / timeout), 2 = setup problem.
@@ -18,16 +27,15 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)] [string] $SaveFile,
-    [int] $Ticks = 300,
-    [double] $Speed = 3,
+    [string] $Scenario,
+    [string] $SaveFile,
+    [int] $Ticks,
+    [double] $Speed,
     [int] $Port = 25599,
-    [int] $TimeoutSec = 600,
+    [int] $TimeoutSec,
     [switch] $NoBuild,
     [switch] $Trace,
     [switch] $AllowErrors,
-    # Self-test: make the client desync at this tick; the run should FAIL.
-    [int] $InjectDesyncAt = 0,
     # Logged errors matching these regexes don't fail the run.
     # "Unable to read PAT": desync-report token only exists in official release builds.
     [string[]] $IgnoreErrors = @('Unable to read PAT'),
@@ -46,6 +54,22 @@ $saveName = 'scenario'
 $runDir = Join-Path $repo ('autotest-results\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $started = @()
 $tempMods = @()
+
+# ---------------------------------------------------------------- scenario
+$scenarioData = $null
+if ($Scenario) {
+    if (-not (Test-Path $Scenario)) { Write-Host "[autotest] SETUP ERROR: Scenario not found: $Scenario" -ForegroundColor Red; exit 2 }
+    $Scenario = (Resolve-Path $Scenario).Path
+    $scenarioData = Get-Content $Scenario -Raw | ConvertFrom-Json
+}
+if (-not $PSBoundParameters.ContainsKey('SaveFile')) { $SaveFile = if ($scenarioData) { $scenarioData.save } else { $null } }
+if (-not $PSBoundParameters.ContainsKey('Ticks')) { $Ticks = if ($scenarioData.ticks) { [int]$scenarioData.ticks } else { 300 } }
+if (-not $PSBoundParameters.ContainsKey('Speed')) { $Speed = if ($scenarioData.speed) { [double]$scenarioData.speed } else { 3 } }
+if (-not $PSBoundParameters.ContainsKey('TimeoutSec')) { $TimeoutSec = if ($scenarioData.timeoutSec) { [int]$scenarioData.timeoutSec } else { 600 } }
+# Relative save paths are relative to Documents\Timberborn\Saves.
+if ($SaveFile -and -not [System.IO.Path]::IsPathRooted($SaveFile)) { $SaveFile = Join-Path $savesDir $SaveFile }
+$expectOutcome = if ($scenarioData.expect.outcome) { $scenarioData.expect.outcome } else { 'completed' }
+$expectResyncs = if ($null -ne $scenarioData.expect.resyncs) { [int]$scenarioData.expect.resyncs } else { 0 }
 
 Add-Type -Path (Join-Path $PSScriptRoot 'WinInput.cs')
 
@@ -103,7 +127,7 @@ function Start-Instance($role) {
         '-bbOut', "`"$runDir`""
     )
     if ($Trace) { $argList += '-bbTrace' }
-    if ($InjectDesyncAt -gt 0) { $argList += @('-bbInjectDesync', $InjectDesyncAt) }
+    if ($Scenario) { $argList += @('-bbScenario', "`"$Scenario`"") }
     $p = Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $GameDir -PassThru
     $null = $p.Handle  # cache handle so ExitCode is available after exit
     $script:started += $p
@@ -111,10 +135,27 @@ function Start-Instance($role) {
     return @{ Proc = $p; Log = $log; Role = $role }
 }
 
+function Compare-Epoch($hostTicks, $clientTicks) {
+    # Returns @{ Compared = n; Bad = @(host, client) or $null }
+    $byTick = @{}
+    foreach ($t in $hostTicks) { $byTick[[int]$t.tick] = $t }
+    $compared = 0
+    foreach ($c in $clientTicks) {
+        $h = $byTick[[int]$c.tick]
+        if ($null -eq $h) { continue }
+        $compared++
+        if ($h.order -ne $c.order -or $h.move -ne $c.move -or $h.s0 -ne $c.s0) {
+            return @{ Compared = $compared; Bad = @($h, $c) }
+        }
+    }
+    return @{ Compared = $compared; Bad = $null }
+}
+
 function Compare-Results {
     $summary = New-Object System.Collections.Generic.List[string]
     $ok = $true
     $res = @{}
+    $summary.Add("expect: outcome=$expectOutcome resyncs=$expectResyncs")
     foreach ($role in 'host', 'client') {
         $path = Join-Path $runDir "result-$role.json"
         if (-not (Test-Path $path)) {
@@ -126,8 +167,12 @@ function Compare-Results {
         $real = @($r.errors | Where-Object { $ignored -notcontains $_ })
         # errorCount can exceed the captured list (capped at 50); treat the overflow as real.
         $realCount = $r.errorCount - $ignored.Count
-        $summary.Add("$role`: status=$($r.status) lastTick=$($r.lastTick)/$($r.targetTicks) errors=$realCount (+$($ignored.Count) ignored) time=$([math]::Round($r.realtimeSeconds))s")
-        if ($r.status -ne 'completed') { $ok = $false; $summary.Add("  detail: $($r.detail)") }
+        $summary.Add("$role`: status=$($r.status) lastTick=$($r.lastTick)/$($r.targetTicks) desyncs=$($r.desyncs) resyncs=$($r.resyncs) errors=$realCount (+$($ignored.Count) ignored) time=$([math]::Round($r.realtimeSeconds))s")
+        if ($r.status -ne $expectOutcome) { $ok = $false; $summary.Add("  expected status $expectOutcome; detail: $(($r.detail -split "`n")[0])") }
+        if ($expectOutcome -eq 'completed' -and [int]$r.resyncs -ne $expectResyncs) {
+            $ok = $false; $summary.Add("  expected $expectResyncs resync(s), got $($r.resyncs)")
+        }
+        foreach ($cp in $r.checkpoints) { $summary.Add("  trigger: epoch $($cp.epoch) tick $($cp.tick) $($cp.checkpoint) -> $($cp.action)") }
         if ($realCount -gt 0) {
             if (-not $AllowErrors) { $ok = $false }
             $real | Select-Object -First 5 | ForEach-Object { $summary.Add("  error: " + ($_ -split "`n")[0]) }
@@ -135,25 +180,31 @@ function Compare-Results {
     }
 
     if ($res.ContainsKey('host') -and $res.ContainsKey('client')) {
-        $hostTicks = @{}
-        foreach ($t in $res['host'].ticks) { $hostTicks[[int]$t.tick] = $t }
-        $compared = 0; $firstBad = $null
-        foreach ($c in $res['client'].ticks) {
-            $h = $hostTicks[[int]$c.tick]
-            if ($null -eq $h) { continue }
-            $compared++
-            if ($h.order -ne $c.order -or $h.move -ne $c.move -or $h.s0 -ne $c.s0) { $firstBad = @($h, $c); break }
+        $epochs = @($res['client'].ticks | ForEach-Object { [int]$_.epoch } | Sort-Object -Unique)
+        if ($epochs.Count -eq 0) { $epochs = @(0) }
+        $finalEpoch = $epochs[-1]
+        $anyMismatch = $false
+        foreach ($ep in $epochs) {
+            $cmp = Compare-Epoch @($res['host'].ticks | Where-Object { [int]$_.epoch -eq $ep }) @($res['client'].ticks | Where-Object { [int]$_.epoch -eq $ep })
+            $label = "epoch $ep"
+            if ($cmp.Bad) {
+                $anyMismatch = $true
+                $h, $c = $cmp.Bad
+                # Before the final epoch a desync is what triggered the resync.
+                $expected = ($expectOutcome -eq 'desync') -or ($ep -ne $finalEpoch -and $expectResyncs -gt 0)
+                if (-not $expected) { $ok = $false }
+                $summary.Add("$label`: DESYNC at tick $($h.tick)$(if ($expected) { ' (expected)' })")
+                $summary.Add("  host   order=$($h.order) move=$($h.move) s0=$($h.s0)")
+                $summary.Add("  client order=$($c.order) move=$($c.move) s0=$($c.s0)")
+            } elseif ($cmp.Compared -eq 0) {
+                if ($ep -eq $finalEpoch) { $ok = $false }
+                $summary.Add("$label`: no overlapping ticks to compare")
+            } else {
+                $summary.Add("$label`: hashes match for all $($cmp.Compared) compared ticks")
+            }
         }
-        if ($firstBad) {
-            $ok = $false
-            $h, $c = $firstBad
-            $summary.Add("DESYNC at tick $($h.tick):")
-            $summary.Add("  host   order=$($h.order) move=$($h.move) s0=$($h.s0)")
-            $summary.Add("  client order=$($c.order) move=$($c.move) s0=$($c.s0)")
-        } elseif ($compared -eq 0) {
-            $ok = $false; $summary.Add("No overlapping ticks to compare")
-        } else {
-            $summary.Add("Hashes match for all $compared compared ticks")
+        if ($expectOutcome -eq 'desync' -and -not $anyMismatch) {
+            $ok = $false; $summary.Add("Expected a desync, but all hashes matched")
         }
     }
 
@@ -165,6 +216,7 @@ function Compare-Results {
 
 # ---------------------------------------------------------------- setup
 if (-not (Test-Path $exe)) { Fail-Setup "Timberborn.exe not found at $exe" }
+if (-not $SaveFile) { Fail-Setup 'No save: pass -Scenario (with "save") or -SaveFile' }
 if (-not (Test-Path $SaveFile)) { Fail-Setup "Save file not found: $SaveFile" }
 if (Get-Process Timberborn -ErrorAction SilentlyContinue) {
     Fail-Setup 'Timberborn is already running. Close it first (the script will not close a game it did not start).'
@@ -187,7 +239,7 @@ try {
     New-Item -ItemType Directory -Force $saveDir | Out-Null
     Get-ChildItem $saveDir -File | Remove-Item -Force
     Copy-Item $SaveFile (Join-Path $saveDir "$saveName.timber")
-    Write-Step "Using save $SaveFile"
+    Write-Step "Scenario: $(if ($scenarioData) { $scenarioData.name } else { '(none)' }); save: $SaveFile"
 
     # Without steam_appid.txt, a directly launched Timberborn.exe quits
     # immediately (Steam DRM restart). It also lets two instances run at once.
